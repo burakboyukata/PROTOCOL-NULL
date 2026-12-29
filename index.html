@@ -2747,7 +2747,7 @@ THREE.Scene.prototype.onBeforeRender=function(renderer,scene,camera){
 installMultiplayer();
 /* ============ SES + SESLİ SOHBET (Prompt 07) — tüm sesler kodla üretilir ============ */
 function installSpatialAudio(){
-const vol={master:.8,environment:.7,ambience:.5,footsteps:.6,interaction:.7,flashlight:.6,voice:1};
+const vol={master:.8,environment:.35,ambience:.2,footsteps:.6,interaction:.7,flashlight:.6,voice:1.4};
 const DOORS=[[-1.75,-4.5],[1.75,-10],[-1.75,-15],[-6,-9]];
 /* yaklaşık zemin/oda bölgeleri: gerekirse sınırları değiştir */
 const zoneAt=(x,z)=>x>1.9&&z>-14?{floor:'tile',wet:.28}:x<-1.9&&z<-9?{floor:'metal',wet:.34}:
@@ -2758,7 +2758,7 @@ const camP=new THREE.Vector3(),camQ=new THREE.Quaternion(),v=new THREE.Vector3()
 const ramp=(p,val,t=.05)=>p.setTargetAtTime(val,ctx.currentTime,t);
 const gain=(val,to)=>{const g=ctx.createGain();g.gain.value=val;g.connect(to);return g;};
 function panner(to,x,y,z,ref=1.5,max=20){
-  const p=ctx.createPanner();p.panningModel='HRTF';p.distanceModel='linear';
+  const p=ctx.createPanner();p.panningModel='equalpower';p.distanceModel='linear';
   p.refDistance=ref;p.maxDistance=max;p.rolloffFactor=1;place(p,x,y,z);p.connect(to);return p;
 }
 function place(p,x,y,z){if(p.positionX){ramp(p.positionX,x);ramp(p.positionY,y);ramp(p.positionZ,z);}else p.setPosition(x,y,z);}
@@ -2802,10 +2802,10 @@ function buildSoundscape(){
   loop(bus.ambience,'lowpass',90,.7,.5,.07);hum(bus.ambience,[38,57.3],.05);
   hum(panner(bus.environment,-2.38,1.45,-8.5,1,9),[50,100,150,300],.12);          // elektrik panosu
   hum(panner(bus.environment,5,1,-7,1,8),[118,236],.04);                          // lab cihazları
-  for(const [x,z] of[[0,-3],[0,-18],[-5,-6]])loop(panner(bus.environment,x,2.8,z,1,10),'bandpass',420,.6,.25,.13);
+  for(const [x,z] of[[0,-3],[0,-18],[-5,-6]])loop(panner(bus.environment,x,2.8,z,1,10),'bandpass',420,.6,.08,.13);
   const lamps=[];scene.traverse(o=>{if(o.isPointLight||o.isRectAreaLight){o.getWorldPosition(v);
     if(v.y>2&&v.distanceTo(camP)>1)lamps.push(v.clone());}});
-  for(const l of lamps.slice(0,6)){const p=panner(bus.environment,l.x,l.y,l.z,.6,6);
+  for(const l of lamps.slice(0,0)){const p=panner(bus.environment,l.x,l.y,l.z,.6,6);
     hum(p,[100,200],.025);loop(p,'bandpass',3200,8,.05,7);}
   (function random(){setTimeout(random,6000+Math.random()*14000);
     if(ctx.state!=='running'||document.hidden)return;
@@ -2830,7 +2830,7 @@ function unlock(){
     const ir=ctx.createBuffer(2,ctx.sampleRate*1.8|0,ctx.sampleRate);
     for(let c=0;c<2;c++){const d=ir.getChannelData(c);for(let i=0;i<d.length;i++)d[i]=(Math.random()*2-1)*Math.pow(1-i/d.length,3);}
     reverbIn=ctx.createConvolver();reverbIn.buffer=ir;wet=gain(.2,master);reverbIn.connect(wet);
-    for(const k of['footsteps','interaction','environment'])bus[k].connect(reverbIn);
+    for(const k of['footsteps','interaction'])bus[k].connect(reverbIn);
     buildSoundscape();
   }catch(e){console.error('Ses başlatılamadı',e);status('Ses başlatılamadı.');}
 }
