@@ -2745,6 +2745,241 @@ THREE.Scene.prototype.onBeforeRender=function(renderer,scene,camera){
 };
 }
 installMultiplayer();
+/* ============ SES + SESLİ SOHBET (Prompt 07) — tüm sesler kodla üretilir ============ */
+function installSpatialAudio(){
+const vol={master:.8,environment:.7,ambience:.5,footsteps:.6,interaction:.7,flashlight:.6,voice:1};
+const DOORS=[[-1.75,-4.5],[1.75,-10],[-1.75,-15],[-6,-9]];
+/* yaklaşık zemin/oda bölgeleri: gerekirse sınırları değiştir */
+const zoneAt=(x,z)=>x>1.9&&z>-14?{floor:'tile',wet:.28}:x<-1.9&&z<-9?{floor:'metal',wet:.34}:
+  x<-1.9?{floor:'concrete',wet:.12}:{floor:'concrete',wet:.22};
+let ctx=null,bus={},noise,reverbIn,wet,scene=null,doors=null,range=10;
+const camP=new THREE.Vector3(),camQ=new THREE.Quaternion(),v=new THREE.Vector3();
+
+const ramp=(p,val,t=.05)=>p.setTargetAtTime(val,ctx.currentTime,t);
+const gain=(val,to)=>{const g=ctx.createGain();g.gain.value=val;g.connect(to);return g;};
+function panner(to,x,y,z,ref=1.5,max=20){
+  const p=ctx.createPanner();p.panningModel='HRTF';p.distanceModel='linear';
+  p.refDistance=ref;p.maxDistance=max;p.rolloffFactor=1;place(p,x,y,z);p.connect(to);return p;
+}
+function place(p,x,y,z){if(p.positionX){ramp(p.positionX,x);ramp(p.positionY,y);ramp(p.positionZ,z);}else p.setPosition(x,y,z);}
+function filter(type,f,q,to){const b=ctx.createBiquadFilter();b.type=type;b.frequency.value=f;b.Q.value=q;b.connect(to);return b;}
+
+/* ---------- tek seferlik sesler ---------- */
+function burst(to,{f=800,q=1,type='bandpass',dur=.1,level=.5,delay=0,rate=1}){
+  const t=ctx.currentTime+delay,s=ctx.createBufferSource(),g=gain(0,to);
+  s.buffer=noise;s.playbackRate.value=rate*(.9+Math.random()*.2);s.connect(filter(type,f,q,g));
+  g.gain.setValueAtTime(0,t);g.gain.linearRampToValueAtTime(level,t+.006);g.gain.exponentialRampToValueAtTime(.001,t+dur);
+  s.start(t,Math.random()*1.5);s.stop(t+dur+.05);s.onended=()=>g.disconnect();
+}
+function ping(to,f,dur,level,delay=0,type='sine',end=f){
+  const t=ctx.currentTime+delay,o=ctx.createOscillator(),g=gain(0,to);o.type=type;
+  o.frequency.setValueAtTime(f,t);o.frequency.exponentialRampToValueAtTime(end,t+dur);o.connect(g);
+  g.gain.setValueAtTime(level,t);g.gain.exponentialRampToValueAtTime(.001,t+dur);
+  o.start(t);o.stop(t+dur+.05);o.onended=()=>g.disconnect();
+}
+function spot3d(cat,x,y,z,life=4,ref=2,max=30){const p=panner(bus[cat],x,y,z,ref,max);setTimeout(()=>p.disconnect(),life*1000);return p;}
+function footstep(floor,level){
+  const o=bus.footsteps;
+  burst(o,{f:floor=='tile'?1800:floor=='metal'?900:520,q:.8,dur:.09,level:level*.7});
+  burst(o,{f:140,type:'lowpass',dur:.12,level});
+  if(floor=='metal'){ping(o,310+Math.random()*40,.22,level*.12);ping(o,787,.14,level*.06);}
+  if(floor=='tile')burst(o,{f:3800,q:3,dur:.035,level:level*.35});
+}
+const doorSound=(x,z)=>{const p=spot3d('interaction',x,1.2,z);
+  burst(p,{f:260,q:1.2,dur:1.1,level:.6,rate:.5});ping(p,95,1,.08,0,'sawtooth',70);
+  burst(p,{f:1400,q:6,dur:.18,level:.35,delay:.95});ping(p,160,.3,.3,.95,'sine',60);};
+
+/* ---------- sürekli sesler ve ortam ---------- */
+function loop(to,type,f,q,level,lfo=0){
+  const s=ctx.createBufferSource(),g=gain(level,to);s.buffer=noise;s.loop=true;s.connect(filter(type,f,q,g));
+  s.start(0,Math.random()*2);
+  if(lfo){const o=ctx.createOscillator(),d=ctx.createGain();o.frequency.value=lfo;d.gain.value=level*.35;
+    o.connect(d).connect(g.gain);o.start();}
+}
+function hum(to,freqs,level){freqs.forEach((f,i)=>{const o=ctx.createOscillator(),g=gain(level/(i+1),to);
+  o.frequency.value=f*(1+(Math.random()-.5)*.004);o.connect(g);o.start();});}
+function buildSoundscape(){
+  loop(bus.ambience,'lowpass',90,.7,.5,.07);hum(bus.ambience,[38,57.3],.05);
+  hum(panner(bus.environment,-2.38,1.45,-8.5,1,9),[50,100,150,300],.12);          // elektrik panosu
+  hum(panner(bus.environment,5,1,-7,1,8),[118,236],.04);                          // lab cihazları
+  for(const [x,z] of[[0,-3],[0,-18],[-5,-6]])loop(panner(bus.environment,x,2.8,z,1,10),'bandpass',420,.6,.25,.13);
+  const lamps=[];scene.traverse(o=>{if(o.isPointLight||o.isRectAreaLight){o.getWorldPosition(v);
+    if(v.y>2&&v.distanceTo(camP)>1)lamps.push(v.clone());}});
+  for(const l of lamps.slice(0,6)){const p=panner(bus.environment,l.x,l.y,l.z,.6,6);
+    hum(p,[100,200],.025);loop(p,'bandpass',3200,8,.05,7);}
+  (function random(){setTimeout(random,6000+Math.random()*14000);
+    if(ctx.state!=='running'||document.hidden)return;
+    const a=Math.random()*6.28,d=7+Math.random()*9,p=spot3d('environment',camP.x+Math.cos(a)*d,2,camP.z+Math.sin(a)*d,5,4,35);
+    const f=180+Math.random()*300;
+    if(Math.random()<.5){ping(p,f,1.6,.2);ping(p,f*2.76,.9,.1);burst(p,{f:f*4,dur:.08,level:.3});}
+    else ping(p,70+Math.random()*50,1.2,.12,0,'sawtooth',45);
+  })();
+}
+
+/* ---------- başlatma (yalnızca kullanıcı hareketiyle) ---------- */
+function unlock(){
+  if(ctx){if(ctx.state==='suspended')ctx.resume();return;}
+  if(!scene)return;
+  try{
+    try{ctx=Object.values(game.audio||{}).find(o=>o instanceof AudioContext)||null;}catch{}
+    ctx=ctx||new AudioContext();ctx.resume();
+    const master=gain(vol.master,ctx.destination);bus.master=master;
+    for(const k in vol)if(k!=='master')bus[k]=gain(vol[k],master);
+    noise=ctx.createBuffer(1,ctx.sampleRate*3,ctx.sampleRate);
+    const n=noise.getChannelData(0);for(let i=0;i<n.length;i++)n[i]=Math.random()*2-1;
+    const ir=ctx.createBuffer(2,ctx.sampleRate*1.8|0,ctx.sampleRate);
+    for(let c=0;c<2;c++){const d=ir.getChannelData(c);for(let i=0;i<d.length;i++)d[i]=(Math.random()*2-1)*Math.pow(1-i/d.length,3);}
+    reverbIn=ctx.createConvolver();reverbIn.buffer=ir;wet=gain(.2,master);reverbIn.connect(wet);
+    for(const k of['footsteps','interaction','environment'])bus[k].connect(reverbIn);
+    buildSoundscape();
+  }catch(e){console.error('Ses başlatılamadı',e);status('Ses başlatılamadı.');}
+}
+addEventListener('pointerdown',unlock,true);addEventListener('keydown',unlock,true);
+
+/* ---------- sesli sohbet ---------- */
+let mic=null,muted=false,ptt=false,talk=false,bound=null,pending=false;
+const out=new Map(),inc=new Map();
+const applyMic=()=>mic?.getAudioTracks().forEach(t=>t.enabled=!muted&&(!ptt||talk));
+function closeOut(id){const o=out.get(id);if(!o)return;out.delete(id);o.call.close();}
+function closeIn(id){const i=inc.get(id);if(!i)return;inc.delete(id);
+  i.nodes?.forEach(n=>n.disconnect());if(i.el)i.el.srcObject=null;i.call.close();}
+function stopMic(){mic?.getTracks().forEach(t=>t.stop());mic=null;[...out.keys()].forEach(closeOut);}
+async function toggleMic(){
+  if(pending)return;if(mic){stopMic();return;}
+  const net=window.NET;if(!net||!['lobby','game'].includes(net.phase))return status('Önce bir odaya katıl.');
+  if(!navigator.mediaDevices?.getUserMedia)return status('Mikrofon için https veya localhost gerekli.');
+  pending=true;const peer=net.peer;
+  try{const s=await navigator.mediaDevices.getUserMedia({audio:{echoCancellation:true,noiseSuppression:true,autoGainControl:true}});
+    if(net.peer!==peer){s.getTracks().forEach(t=>t.stop());return;}
+    mic=s;applyMic();status('');
+    s.getTracks()[0].onended=()=>{stopMic();status('Mikrofon bağlantısı kesildi.');};
+  }catch(e){status(e.name==='NotAllowedError'?'Mikrofon izni reddedildi.':
+    e.name==='NotFoundError'?'Mikrofon bulunamadı.':'Mikrofon açılamadı: '+e.name);}
+  finally{pending=false;}
+}
+function onCall(call){
+  const id=call.peer;
+  if(!window.NET.roster.some(p=>p.id===id))return call.close();
+  closeIn(id);const e={call};inc.set(id,e);
+  call.on('stream',stream=>{
+    if(inc.get(id)!==e||e.nodes||!ctx)return;
+    e.el=new Audio();e.el.muted=true;e.el.srcObject=stream;e.el.play().catch(()=>{}); // Chrome için gerekli
+    const src=ctx.createMediaStreamSource(stream),lobby=gain(0,bus.voice),near=gain(0,bus.voice),
+      pan=panner(near,0,1.6,0,1.5,range);
+    src.connect(lobby);src.connect(pan);e.nodes=[src,lobby,near,pan];
+  });
+  const gone=()=>inc.get(id)===e&&closeIn(id);call.on('close',gone);call.on('error',gone);
+  call.answer();
+}
+setInterval(()=>{
+  const net=window.NET;if(!net)return;
+  if(net.peer!==bound){stopMic();[...inc.keys()].forEach(closeIn);bound=net.peer;bound?.on('call',onCall);}
+  const ids=new Set(net.roster.map(p=>p.id));
+  for(const id of[...inc.keys()])if(!ids.has(id))closeIn(id);
+  for(const id of[...out.keys()])if(!ids.has(id))closeOut(id);
+  if(mic&&net.peer&&!net.peer.disconnected)for(const id of ids){
+    if(id===net.id)continue;const o=out.get(id);
+    if(o){const s=o.call.peerConnection?.connectionState;
+      if(s==='failed'||s==='closed'||(s!=='connected'&&Date.now()-o.at>10000))closeOut(id);continue;}
+    const call=net.peer.call(id,mic);if(!call)continue;
+    out.set(id,{call,at:Date.now()});call.on('error',()=>closeOut(id));
+  }
+  for(const [id,e] of inc){if(!e.nodes)continue;
+    const [,lobby,near,pan]=e.nodes,r=net.remotes.get(id);
+    ramp(lobby.gain,net.phase==='lobby'?1:0,.1);ramp(near.gain,net.phase==='game'&&r?1:0,.1);
+    pan.maxDistance=range;if(r){const p=r.ch.root.position;place(pan,p.x,p.y+1.6,p.z);}
+  }
+  render();
+},250);
+
+/* ---------- oyun döngüsü bağlantısı ---------- */
+let last=performance.now(),walked=0,wasAir=false,torch=null,torchAt=0,spots=[],spotAt=0,doorAt=0,prevX=null,prevZ=0;
+const before=THREE.Scene.prototype.onBeforeRender;
+THREE.Scene.prototype.onBeforeRender=function(r,sc,camera){
+  before?.apply(this,arguments);
+  if(!camera.isPerspectiveCamera||camera.fov<=30||camera.fov>=85||camera.parent?.isCubeCamera)return;
+  scene=sc;camera.getWorldPosition(camP);camera.getWorldQuaternion(camQ);
+  const now=performance.now();if(now-last<15)return;last=now;
+  if(!ctx||ctx.state!=='running')return;
+  const L=ctx.listener,f=v.set(0,0,-1).applyQuaternion(camQ);
+  if(L.positionX){ramp(L.positionX,camP.x,.03);ramp(L.positionY,camP.y,.03);ramp(L.positionZ,camP.z,.03);
+    ramp(L.forwardX,f.x,.03);ramp(L.forwardY,f.y,.03);ramp(L.forwardZ,f.z,.03);L.upY.value=1;}
+  else{L.setPosition(camP.x,camP.y,camP.z);L.setOrientation(f.x,f.y,f.z,0,1,0);}
+  const zone=zoneAt(camP.x,camP.z);ramp(wet.gain,zone.wet,.4);
+  // ayak sesleri: kat edilen mesafeye göre
+  const s=window.NET?.local;
+  if(s){
+    const d=prevX===null?0:Math.hypot(s.x-prevX,s.z-prevZ);prevX=s.x;prevZ=s.z;
+    const run=s.speed>3.4,level=s.crouch?.18:run?.75:.45;
+    if(wasAir&&!s.air){footstep(zone.floor,.9);walked=0;}wasAir=s.air;
+    if(s.air||s.speed<.4||d>1)walked=0;
+    else if((walked+=d)>(s.crouch?.6:run?1.25:.8)){walked=0;footstep(zone.floor,level);}
+  }
+  // el feneri
+  if(now>spotAt){spotAt=now+2000;spots=[];sc.traverse(o=>o.isSpotLight&&spots.push(o));}
+  const near=spots.filter(l=>l.getWorldPosition(v).distanceTo(camP)<1);
+  if(near.length){const on=near.some(l=>l.visible&&l.intensity>.01);
+    if(torch!==null&&on!==torch&&now>torchAt){torchAt=now+150;
+      burst(bus.flashlight,{f:on?2600:1800,q:4,dur:.04,level:.7});ping(bus.flashlight,on?1500:900,.03,.15);}
+    torch=on;}
+  // kapılar: kapı parçalarının hareketini izle
+  if(now>doorAt){doorAt=now+100;
+    if(!doors){doors=DOORS.map(([x,z])=>({x,z,parts:[],still:9}));
+      sc.traverse(o=>{if(!o.isMesh||o.isSkinnedMesh||o.isInstancedMesh)return;o.getWorldPosition(v);
+        for(const d of doors)if(Math.hypot(v.x-d.x,v.z-d.z)<1.2)d.parts.push({o,p:v.clone()});});}
+    for(const d of doors){let moved=false;
+      for(const q of d.parts){q.o.getWorldPosition(v);if(v.distanceTo(q.p)>.02)moved=true;q.p.copy(v);}
+      if(moved){if(d.still>4)doorSound(d.x,d.z);d.still=0;}else d.still++;}
+  }
+};
+// şalter
+let thrown=false;
+addEventListener('keydown',e=>{
+  if(e.code!=='KeyE'||e.repeat||!ctx||thrown)return;
+  const to=new THREE.Vector3(-2.38,1.45,-8.62).sub(camP),f=new THREE.Vector3(0,0,-1).applyQuaternion(camQ);
+  if(to.length()>2.2||to.normalize().dot(f)<.8)return;thrown=true;
+  const p=spot3d('interaction',-2.38,1.45,-8.62,6);
+  burst(p,{f:900,q:2,dur:.12,level:1});ping(p,120,.35,.5,0,'square',45);
+  ping(p,40,3,.3,.25,'sawtooth',100);
+});
+
+/* ---------- ses paneli ---------- */
+const el=(t,p,text,css)=>{const e=document.createElement(t);if(text)e.textContent=text;if(css)e.style.cssText=css;p?.appendChild(e);return e;};
+const BTN='background:#1d2320;color:#c9d4cc;border:1px solid #6d6440;padding:6px 10px;margin:3px;cursor:pointer;font:12px monospace';
+const open=el('button',document.body,'SES [O]',BTN+';position:fixed;left:12px;bottom:12px;z-index:1000');
+const panel=el('div',document.body,'','position:fixed;left:12px;bottom:50px;width:290px;max-height:80vh;overflow:auto;background:#101412f2;border:1px solid #6d6440;padding:12px;color:#c9d4cc;font:12px monospace;z-index:1002;display:none');
+const slider=(label,min,max,step,val,fn)=>{const row=el('label',panel,label,'display:flex;justify-content:space-between;margin:4px 0'),
+  i=el('input',row);Object.assign(i,{type:'range',min,max,step,value:val});i.oninput=()=>fn(+i.value);};
+for(const [k,t] of[['master','Ana ses'],['environment','Çevre'],['ambience','Ortam uğultusu'],['footsteps','Adım'],
+  ['interaction','Etkileşim'],['flashlight','Fener'],['voice','Sohbet']])
+  slider(t,0,1.5,.05,vol[k],x=>{vol[k]=x;bus[k]&&ramp(bus[k].gain,x);});
+slider('Sohbet menzili (m)',4,20,1,range,x=>range=x);
+const micBtn=el('button',panel,'',BTN),muteBtn=el('button',panel,'',BTN),pttBtn=el('button',panel,'',BTN);
+micBtn.onclick=()=>{unlock();toggleMic().then(render);};
+muteBtn.onclick=()=>{muted=!muted;applyMic();render();};
+pttBtn.onclick=()=>{ptt=!ptt;applyMic();render();};
+const info=el('div',panel,'','margin-top:6px;white-space:pre-line'),err=el('div',panel,'','color:#d0a060');
+const badge=el('div',document.body,'','position:fixed;left:100px;bottom:18px;color:#8fc49a;font:12px monospace;z-index:999;pointer-events:none');
+function status(t){err.textContent=t;}
+function render(){
+  micBtn.textContent=mic?'Mikrofonu kapat':'Mikrofonu aç';
+  muteBtn.textContent=muted?'Sesi aç (mute açık)':'Sustur';pttBtn.textContent=`Bas-konuş [T]: ${ptt?'açık':'kapalı'}`;
+  badge.textContent=!mic?'':muted?'MİK: susturuldu':ptt&&!talk?'MİK: T bekliyor':'MİK: açık';
+  info.textContent=(window.NET?.roster||[]).filter(p=>p.id!==window.NET.id).map(p=>
+    `${p.slot+1}. ${p.name}: gönderim ${out.get(p.id)?.call.peerConnection?.connectionState||'yok'}, alım ${inc.get(p.id)?.nodes?'var':'yok'}`).join('\n');
+}
+const show=on=>{panel.style.display=on?'block':'none';if(on)document.exitPointerLock?.();};
+open.onclick=()=>{unlock();show(panel.style.display==='none');};
+for(const t of['click','mousedown','mouseup','pointerdown'])for(const e of[panel,open])e.addEventListener(t,x=>x.stopPropagation());
+addEventListener('keydown',e=>{if(e.target.tagName==='INPUT'&&e.target.type==='text')return;
+  if(e.code==='KeyO'&&!e.repeat)show(panel.style.display==='none');
+  if(e.code==='KeyT'){talk=true;applyMic();}});
+addEventListener('keyup',e=>{if(e.code==='KeyT'){talk=false;applyMic();}});
+addEventListener('blur',()=>{talk=false;applyMic();});
+addEventListener('pagehide',stopMic);
+render();
+}
+installSpatialAudio();
 const game=new Game();
 window.__game=game;
 game.init().catch(e=>{console.error(e);$('status').textContent='Initialization failed: '+e.message;});
