@@ -28,6 +28,8 @@ output{width:38px;text-align:right}
 #hint{position:fixed;left:0;right:0;bottom:12%;text-align:center;letter-spacing:.25em;text-shadow:0 0 6px #000;pointer-events:none}
 #dot{position:fixed;left:50%;top:50%;width:3px;height:3px;margin:-1px;background:#9aa;opacity:.5;border-radius:2px}
 .hidden{display:none!important}
+#panel:not(.ready)>:not(h1,.sub,#status,#bar){display:none!important}
+body:has(#panel:not(.ready))>button{display:none!important}
 </style>
 </head>
 <body>
@@ -2980,9 +2982,134 @@ addEventListener('pagehide',stopMic);
 render();
 }
 installSpatialAudio();
+/* ================= ANA MENÜ / AYARLAR / LOBİ ================= */
+{
+  /* aynı parçanın üst üste onlarca kez üretilmesini engelle (koridordaki kanal hatası) */
+  for(const name of ['box','cyl']){
+    const f=EnvironmentBuilder.prototype[name];
+    EnvironmentBuilder.prototype[name]=function(...a){
+      const seen=(this.seen??=new Map()),key=name+JSON.stringify(a);
+      if(!seen.has(key))seen.set(key,f.apply(this,a));
+      return seen.get(key);
+    };
+  }
+  /* odadayken Esc'e basınca ses (ve sesli sohbet) kesilmesin */
+  const pause0=AudioManager.prototype.pause;
+  AudioManager.prototype.pause=function(p){pause0.call(this,p&&(window.NET?.phase??'idle')==='idle');};
+}
+function installMenu(game){
+  const net=window.NET,panel=$('panel');
+  const el=(tag,parent,text,cls)=>{const e=document.createElement(tag);if(text)e.textContent=text;if(cls)e.className=cls;parent?.appendChild(e);return e;};
+  const btn=(p,t,fn,cls='wide')=>{const b=el('button',p,t,cls);b.type='button';b.onclick=fn;return b;};
+  const field=(p,ph,key,type='text')=>{const i=el('input',p);i.type=type;i.placeholder=ph;i.maxLength=200;
+    if(key){i.value=localStorage.getItem(key)||'';i.oninput=()=>localStorage.setItem(key,i.value);}return i;};
+  el('style',document.head,`#panel{max-height:100vh;overflow-y:auto;box-sizing:border-box}
+    #panel [hidden]{display:none!important}
+    #panel button{margin:3px 0}#panel .wide{width:100%}
+    #panel .row{display:flex;gap:4px;flex-wrap:wrap;margin:6px 0}
+    #panel .tab.on{border-color:#8e2a22;background:#2a1513}
+    #panel input[type=text],#panel input[type=password]{width:100%;box-sizing:border-box;background:#0b0e0d;color:#c9d4cc;border:1px solid #3a4540;padding:8px;font:inherit;margin:3px 0}
+    #panel .slot{padding:7px;border:1px solid #29302d;margin:3px 0}
+    #panel .code{font-size:26px;letter-spacing:6px;margin:8px 0}`);
+
+  const old=[...panel.children];
+  const main=el('div',panel),lobby=el('div',panel),settings=el('div',panel),msg=el('div',panel);
+  let inSet=false,started=false,lastPhase='idle';
+
+  /* ---------- ayarlar ---------- */
+  const tabs=el('div',settings,'','row'),pages={};
+  const openTab=t=>{for(const k in pages){pages[k].page.hidden=k!==t;pages[k].b.classList.toggle('on',k===t);}};
+  for(const t of ['Grafik','Ses','Kontroller','Ağ'])pages[t]={b:btn(tabs,t,()=>openTab(t),'tab'),page:el('div',settings)};
+  const move=(id,t)=>{const e=$(id);if(e)pages[t].page.appendChild(e.closest('label')||e);};
+  'preset scale exposure fov haze fogAmt bloomAmt film dof reflect full'.split(' ').forEach(i=>move(i,'Grafik'));
+  move('volume','Ses');
+  'sens invertY smooth walkSpeed sprintSpeed crouchSpeed sprintMode crouchMode bobAmt shake sway calm'.split(' ').forEach(i=>move(i,'Kontroller'));
+  const keys=panel.querySelector('.keys');
+  if(keys){keys.innerHTML+='<br>P ekran görüntüsü · V karakter vitrini · T bas-konuş';pages.Kontroller.page.appendChild(keys);}
+  for(const e of old)if(e.parentElement===panel&&!e.matches('h1,.sub,#status,#bar,#start'))pages.Grafik.page.appendChild(e);
+  const baseLabel=$('volume')?.closest('label')?.querySelector('span');
+  if(baseLabel)baseLabel.textContent='Temel ses';
+
+  /* eski SES paneli ayarların içine, eski köşe butonları kaldırılıyor */
+  const sound=[...document.body.children].find(d=>d.style.zIndex==='1002');
+  if(sound){pages.Ses.page.append(...sound.children);sound.remove();}
+  for(const b of [...document.body.children])if(b.tagName==='BUTTON'&&/^(SES|ÇOK)/.test(b.textContent))b.remove();
+  pages.Ses.page.querySelectorAll('input[type=range]:not(#volume)').forEach((i,n)=>{
+    const key='pn_snd'+n,saved=localStorage.getItem(key);
+    if(saved!==null){i.value=saved;i.dispatchEvent(new Event('input'));}
+    i.addEventListener('input',()=>localStorage.setItem(key,i.value));
+  });
+
+  const netPage=pages['Ağ'].page;
+  const srv=field(netPage,'PeerServer (boş = PeerJS bulut)','pn_srv'),turn=field(netPage,'TURN adresi','pn_turn'),
+    user=field(netPage,'TURN kullanıcı'),pass=field(netPage,'TURN şifre',null,'password');
+  const cfg=()=>({server:srv.value.trim(),turn:turn.value.trim(),user:user.value,pass:pass.value});
+  btn(settings,'← GERİ',()=>{inSet=false;refresh();});
+  const openSettings=()=>{inSet=true;refresh();};
+
+  /* ---------- ana ekran / duraklatma ---------- */
+  const nameI=field(main,'Görünen ad','pn_name');
+  const startB=$('start');main.appendChild(startB);startB.classList.add('wide');
+  const online=el('div',main);
+  btn(online,'ODA KUR',()=>net.start(true,nameI.value,'',cfg()));
+  const codeI=field(online,'Oda kodu');codeI.maxLength=6;
+  btn(online,'ODAYA KATIL',()=>net.start(false,nameI.value,codeI.value,cfg()));
+  btn(main,'AYARLAR',openSettings);
+  const leaveB=btn(main,'',()=>{
+    if(net.phase!=='idle')net.leave();
+    else{started=false;game.player.reset();refresh();}
+  });
+
+  /* ---------- lobi ---------- */
+  el('div',lobby,'ODA KODU');
+  const codeT=el('div',lobby,'','code');
+  btn(lobby,'KODU KOPYALA',()=>navigator.clipboard?.writeText(net.code)
+    .then(()=>msg.textContent='Kod kopyalandı.',()=>msg.textContent='Kopyalanamadı.'));
+  const list=el('div',lobby);
+  const readyB=btn(lobby,'',()=>net.toggleReady());
+  const goB=btn(lobby,'OYUNU BAŞLAT',()=>{net.startGame();if(net.phase==='game')startB.click();});
+  btn(lobby,'AYARLAR / MİKROFON',openSettings);
+  btn(lobby,'ODADAN AYRIL',()=>net.leave());
+
+  function refresh(){
+    const p=net.phase,inLobby=p==='lobby',paused=p==='game'||(p==='idle'&&started);
+    settings.hidden=!inSet;lobby.hidden=inSet||!inLobby;main.hidden=inSet||inLobby;
+    online.hidden=nameI.hidden=paused||p!=='idle';
+    startB.hidden=p==='connecting';
+    startB.textContent=started?'DEVAM ET':p==='game'?'OYUNA GİR':'TEK OYNA';
+    leaveB.hidden=p==='idle'&&!started;
+    leaveB.textContent=p==='idle'?'ANA MENÜ':p==='connecting'?'İPTAL':'ODADAN AYRIL';
+    if(!inLobby)return;
+    codeT.textContent=net.code;list.textContent='';
+    for(let s=0;s<4;s++){
+      const q=net.roster.find(r=>r.slot===s);
+      const row=el('div',list,q?`${s+1}. ${q.name}${q.id===net.id?' (sen)':''}${q.role==='host'?' · kurucu':''} — ${q.ready?'HAZIR':'bekliyor'}`:`${s+1}. boş`,'slot');
+      row.style.color=q?(q.ready?'#8fc49a':'#c9d4cc'):'#59625d';
+    }
+    const me=net.roster.find(r=>r.id===net.id),all=net.roster.every(r=>r.ready);
+    readyB.textContent=me?.ready?'HAZIR DEĞİLİM':'HAZIRIM';
+    goB.hidden=!net.host;goB.disabled=!all;goB.style.opacity=all?1:.4;
+  }
+
+  /* ---------- ağ ve oyun bağlantıları ---------- */
+  net.ui.status=t=>msg.textContent=t;
+  net.ui.render=()=>{if(lastPhase!=='idle'&&net.phase==='idle')started=false;lastPhase=net.phase;refresh();};
+  net.ui.show=v=>{
+    if(v){if(net.phase==='idle')document.exitPointerLock?.();return;}
+    inSet=false;started=false;   /* oyun başladı: herkes yan yana doğar */
+    const me=net.roster.find(r=>r.id===net.id);
+    game.player.reset([-.9,-.3,.3,.9][me?.slot??0],.6,0);
+    refresh();
+  };
+  const playing0=game.ui.playing.bind(game.ui);
+  game.ui.playing=v=>{playing0(v);if(v){started=true;inSet=false;}refresh();};
+  panel.addEventListener('keydown',e=>{if(/INPUT|SELECT/.test(e.target.tagName))e.stopPropagation();});
+  openTab('Grafik');refresh();
+}
 const game=new Game();
 window.__game=game;
-game.init().catch(e=>{console.error(e);$('status').textContent='Initialization failed: '+e.message;});
+game.init().then(()=>{installMenu(game);$('panel').classList.add('ready');})
+  .catch(e=>{console.error(e);$('status').textContent='Initialization failed: '+e.message;});
 </script>
 </body>
 </html>
